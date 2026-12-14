@@ -6,13 +6,25 @@ st.set_page_config(page_title="Card Duel", page_icon="🃏", layout="wide")
 
 # --- GAME LOGIC CLASSES ---
 class Card:
-    def __init__(self, name, attack, health, mana, taunt=False, role=""):
+    def __init__(
+        self,
+        name,
+        attack,
+        health,
+        mana,
+        taunt=False,
+        role="",
+        card_type="minion",
+        heal_amount=0,
+    ):
         self.name = name
         self.attack = attack
         self.health = health
         self.mana = mana
         self.taunt = taunt
         self.role = role
+        self.card_type = card_type  # "minion" or "spell"
+        self.heal_amount = heal_amount
 
 
 class Player:
@@ -20,6 +32,7 @@ class Player:
         self.name = name
         self.is_bot = is_bot
         self.health = 30
+        self.max_health = 30
         self.mana = 1
         self.max_mana = 1
         self.bonus_mana_used = False
@@ -29,20 +42,18 @@ class Player:
 
 
 def create_deck():
-    # Balanced stat curve:
-    # 1 mana -> 3 stats (1/2)
-    # 2 mana -> 5 stats (2/3)
-    # 3 mana -> 8 stats (4/4)
-    # 4 mana -> 11 stats (3/8 Taunt or 5/6)
-    # 5 mana -> 14 stats (7/7 or 5/9 Taunt)
+    # (name, attack, health, mana, taunt, role, card_type, heal_amount)
     card_templates = [
-        ("Water Sprite", 1, 2, 1, False, "Fast opener"),
-        ("Forest Elf", 2, 3, 2, False, "Steady value"),
-        ("Flame Wizard", 4, 4, 3, False, "Glass cannon"),
-        ("Stone Golem", 3, 8, 4, True, "Taunt wall"),
-        ("Dark Knight", 5, 6, 4, False, "Midgame bruiser"),
-        ("Fire Dragon", 7, 7, 5, False, "Heavy finisher"),
-        ("Ancient Warden", 5, 9, 5, True, "Heavy Taunt"),
+        ("Healing Sprout", 0, 0, 0, False, "Restore 2 HP", "spell", 2),
+        ("Rejuvenation Potion", 0, 0, 1, False, "Restore 5 HP", "spell", 5),
+        ("Life Cleric", 1, 2, 1, False, "Summon: +3 HP", "minion", 3),
+        ("Water Sprite", 1, 2, 1, False, "Fast opener", "minion", 0),
+        ("Forest Elf", 2, 3, 2, False, "Steady value", "minion", 0),
+        ("Flame Wizard", 4, 4, 3, False, "Glass cannon", "minion", 0),
+        ("Stone Golem", 3, 8, 4, True, "Taunt wall", "minion", 0),
+        ("Dark Knight", 5, 6, 4, False, "Midgame bruiser", "minion", 0),
+        ("Fire Dragon", 7, 7, 5, False, "Heavy finisher", "minion", 0),
+        ("Ancient Warden", 5, 9, 5, True, "Heavy Taunt", "minion", 0),
     ]
     deck = [Card(*c) for c in card_templates for _ in range(2)]
     random.shuffle(deck)
@@ -71,7 +82,8 @@ def init_room(room_code, p1_name, vs_bot=False):
     if vs_bot:
         p2 = Player("Training Bot 🤖", is_bot=True)
         p2.deck = create_deck()
-        for _ in range(4):
+        # Bot starts with 3 cards just like Player 1 for a fairer solo duel
+        for _ in range(3):
             p2.hand.append(p2.deck.pop())
         p2.bonus_mana_used = False
         logs = [f"Solo match started! {p1_name} vs. Training Bot 🤖."]
@@ -93,7 +105,6 @@ def join_room(room_code, p2_name):
     room = rooms[room_code]
     p2 = Player(p2_name)
     p2.deck = create_deck()
-    # Player 2 starts with 4 cards to balance going second
     for _ in range(4):
         p2.hand.append(p2.deck.pop())
 
@@ -106,7 +117,7 @@ def join_room(room_code, p2_name):
 
 def start_turn(room, player_num):
     player = room["players"][player_num]
-    if room["turn_count"] > 1 or player_num == 2:
+    if room["turn_count"] > 1:
         player.max_mana = min(10, player.max_mana + 1)
     player.mana = player.max_mana
 
@@ -129,18 +140,30 @@ def use_bonus_mana(room, player_num):
 def play_card(room, player_num, card_idx):
     player = room["players"][player_num]
     card = player.hand[card_idx]
-    if card.mana <= player.mana:
-        player.mana -= card.mana
-        player.board.append(player.hand.pop(card_idx))
+    if card.mana > player.mana:
+        return
+
+    player.mana -= card.mana
+    player.hand.pop(card_idx)
+
+    heal_msg = ""
+    if card.heal_amount > 0:
+        old_hp = player.health
+        player.health = min(player.max_health, player.health + card.heal_amount)
+        actual_healed = player.health - old_hp
+        heal_msg = f" (+{actual_healed} HP)"
+
+    if card.card_type == "spell":
+        room["logs"].append(f"💚 {player.name} cast {card.name}{heal_msg}!")
+    else:
+        player.board.append(card)
         taunt_tag = " [TAUNT]" if card.taunt else ""
-        room["logs"].append(f"🃏 {player.name} summoned {card.name}{taunt_tag}!")
+        room["logs"].append(
+            f"🃏 {player.name} summoned {card.name}{taunt_tag}{heal_msg}!"
+        )
 
 
 def resolve_combat(attacker, defender, logs):
-    """
-    Taunt minions intercept incoming attacks first.
-    If no Taunt is up, minions hit the defending hero directly.
-    """
     if not attacker.board:
         return
 
@@ -152,14 +175,12 @@ def resolve_combat(attacker, defender, logs):
         logs.append(
             f"🛡️ {target.name} (Taunt) absorbed {total_dmg} damage from {attacker.name}'s board!"
         )
-        # Defending Taunt deals its attack back to the first attacker
         first_attacker = attacker.board[0]
         first_attacker.health -= target.attack
         logs.append(
             f"⚔️ {target.name} struck back for {target.attack} damage to {first_attacker.name}!"
         )
 
-        # Clean up defeated minions
         defender.board = [c for c in defender.board if c.health > 0]
         attacker.board = [c for c in attacker.board if c.health > 0]
     else:
@@ -171,22 +192,54 @@ def resolve_combat(attacker, defender, logs):
 
 
 def take_bot_turn(room):
-    """Automatically executes the Bot's turn."""
+    """Balanced bot turn: makes imperfect plays and avoids dumping full mana every turn."""
     bot = room["players"][2]
     player = room["players"][1]
 
-    # Use bonus mana if facing a strong player board early
+    # Bot only considers Bonus Mana when under pressure, and only 50% of the time
     player_threat = sum(c.attack for c in player.board)
-    if not bot.bonus_mana_used and player_threat >= 4 and bot.mana < 10:
+    under_pressure = bot.health <= 18 or player_threat >= 7
+    if (
+        not bot.bonus_mana_used
+        and under_pressure
+        and bot.mana < 10
+        and random.random() < 0.5
+    ):
         use_bonus_mana(room, 2)
 
-    # Play highest-value cards that fit current mana
-    while True:
-        playable = [i for i, c in enumerate(bot.hand) if c.mana <= bot.mana]
+    # Cap how many cards the bot plays per turn so it doesn't swarm effortlessly
+    plays_this_turn = 0
+    max_plays = random.choice([1, 2, 2])
+
+    while plays_this_turn < max_plays:
+        playable = [
+            i
+            for i, c in enumerate(bot.hand)
+            if c.mana <= bot.mana
+            # Bot waits until it actually takes noticeable damage before casting heals
+            and not (c.card_type == "spell" and c.heal_amount > 0 and bot.health >= 24)
+        ]
         if not playable:
             break
-        best_idx = max(playable, key=lambda i: (bot.hand[i].mana, bot.hand[i].attack + bot.hand[i].health))
-        play_card(room, 2, best_idx)
+
+        # 65% of the time pick a solid play; 35% of the time pick a random affordable play
+        if random.random() < 0.65:
+            chosen_idx = max(
+                playable,
+                key=lambda i: (
+                    bot.hand[i].attack + bot.hand[i].health + bot.hand[i].heal_amount
+                    - bot.hand[i].mana
+                ),
+            )
+        else:
+            chosen_idx = random.choice(playable)
+
+        play_card(room, 2, chosen_idx)
+        plays_this_turn += 1
+
+        # 30% chance the bot stops early and leaves some mana unused
+        if random.random() < 0.30:
+            break
 
     end_turn(room, 2)
 
@@ -309,7 +362,7 @@ def render_arena():
 
     # --- OPPONENT AREA ---
     st.markdown(
-        f"### 😈 {opp.name} — ❤️ {opp.health} HP | 💎 {opp.mana}/{opp.max_mana} Mana | 🃏 {len(opp.hand)} cards"
+        f"### 😈 {opp.name} — ❤️ {opp.health}/{opp.max_health} HP | 💎 {opp.mana}/{opp.max_mana} Mana | 🃏 {len(opp.hand)} cards"
     )
     if opp.board:
         cols = st.columns(len(opp.board))
@@ -331,7 +384,7 @@ def render_arena():
 
     # --- YOUR BOARD ---
     st.markdown(
-        f"### 🛡️ {me.name} (You) — ❤️ {me.health} HP | 💎 {me.mana}/{me.max_mana} Mana"
+        f"### 🛡️ {me.name} (You) — ❤️ {me.health}/{me.max_health} HP | 💎 {me.mana}/{me.max_mana} Mana"
     )
     if me.board:
         cols = st.columns(len(me.board))
@@ -345,7 +398,7 @@ def render_arena():
     # --- YOUR HAND & CONTROLS ---
     st.markdown("#### Your Hand")
     if is_my_turn:
-        st.write("🟢 **Your Turn!** Summon cards or end your turn to attack.")
+        st.write("🟢 **Your Turn!** Play cards or end your turn to attack.")
         if p_num == 2 and not me.bonus_mana_used and me.mana < 10:
             if st.button("✨ Spend +1 Bonus Mana (One-Time Catch-Up)"):
                 use_bonus_mana(room, p_num)
@@ -358,15 +411,20 @@ def render_arena():
         for i, card in enumerate(me.hand):
             with hand_cols[i]:
                 with st.container(border=True):
+                    badge = "✨ Spell" if card.card_type == "spell" else "⚔️ Minion"
                     st.markdown(f"**{card.name}**")
-                    st.caption(card.role)
+                    st.caption(f"{badge} • {card.role}")
                     st.write(f"💎 Cost: {card.mana}")
-                    st.write(f"⚔️ {card.attack} / ❤️ {card.health}")
-                    if card.taunt:
-                        st.write("🛡️ **Taunt**")
+                    if card.card_type == "spell":
+                        st.write(f"💚 Heal: +{card.heal_amount} HP")
+                    else:
+                        st.write(f"⚔️ {card.attack} / ❤️ {card.health}")
+                        if card.taunt:
+                            st.write("🛡️ **Taunt**")
                     can_play = is_my_turn and (me.mana >= card.mana)
+                    btn_label = "Cast" if card.card_type == "spell" else "Summon"
                     if st.button(
-                        "Summon",
+                        btn_label,
                         key=f"play_{i}_{len(me.hand)}_{card.name}",
                         disabled=not can_play,
                         use_container_width=True,
