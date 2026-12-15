@@ -9,6 +9,8 @@ DECK_SIZE = 20
 MAX_COPIES = 2
 MAX_HAND_SIZE = 10
 MAX_BOARD_SIZE = 6
+TAUNT_CHANCE = 0.25          # Taunt only holds 25% of the time (re-rolled each enemy turn)
+TAUNT_PRICE_INCREASE = 2    # Every Taunt card costs +2 Mana
 
 
 CARD_CATALOG = [
@@ -194,7 +196,7 @@ CARD_CATALOG = [
         "heal": 10, "max_hp_gain": 10, "dmg": 0, "aoe_m": 0, "aoe_h": 0, "draw": 0,
         "special_move": {"name": "Aegis Bastion", "kind": "raise_max_hp", "val": 10, "desc": "+10 Max HP & heal +10 HP"},
         "battlecry": None, "deathrattle": None,
-        "collectible": True, "role": "7 Mana Taunt: +10 Max HP & +10 Heal",
+        "collectible": True, "role": "Taunt: +10 Max HP & +10 Heal",
     },
     {
         "id": "titan", "name": "Titan Colossal", "mana": 7, "type": "minion",
@@ -273,6 +275,12 @@ NEW_CARDS = [
 ]
 CARD_CATALOG.extend(NEW_CARDS)
 
+# Taunt tax: every card with Taunt costs +2 Mana
+for _c in CARD_CATALOG:
+    if _c["taunt"]:
+        _c["mana"] += TAUNT_PRICE_INCREASE
+
+
 CARD_BY_ID = {c["id"]: c for c in CARD_CATALOG}
 COLLECTIBLE_CARDS = [c for c in CARD_CATALOG if c["collectible"]]
 
@@ -300,6 +308,7 @@ class CardInstance:
         self.battlecry = data["battlecry"]
         self.deathrattle = data["deathrattle"]
         self.role = data["role"]
+        self.taunt_active = bool(self.taunt) and random.random() < TAUNT_CHANCE
         self.can_attack = False
         self.rush_only_minions = False
 
@@ -426,6 +435,7 @@ def trigger_special_move(room, player_num, card, timing="on_play"):
             if allies:
                 weakest = min(allies, key=lambda m: m.health)
                 weakest.taunt = True
+                weakest.taunt_active = random.random() < TAUNT_CHANCE
                 room["logs"].append(
                     f"⚡ Special Move ({sm['name']}): {weakest.name} gained TAUNT!"
                 )
@@ -562,6 +572,15 @@ def start_turn(room, player_num):
         minion.can_attack = True
         minion.rush_only_minions = False
 
+    # Taunt roll: each enemy Taunt only blocks attacks this turn with TAUNT_CHANCE
+    opp = room["players"][2 if player_num == 1 else 1]
+    if opp:
+        for m in opp.board:
+            if m.taunt:
+                m.taunt_active = random.random() < TAUNT_CHANCE
+                state = "HOLDS 🛡️" if m.taunt_active else "fails 💤"
+                room["logs"].append(f"🛡️ {opp.name}'s {m.name} Taunt {state} this turn.")
+
     draw_cards(room, player_num, 1)
 
 
@@ -677,7 +696,7 @@ def get_legal_attack_targets(attacker_minion, defender_player):
     if not attacker_minion.can_attack or attacker_minion.attack <= 0:
         return []
 
-    enemy_taunts = [m for m in defender_player.board if m.taunt and m.health > 0]
+    enemy_taunts = [m for m in defender_player.board if m.taunt and m.taunt_active and m.health > 0]
     targets = []
 
     if enemy_taunts:
@@ -1036,6 +1055,7 @@ def render_saved_decks(in_match=False):
 
 def render_deck_builder(in_match=False):
     st.header("🃏 Card Selection — Build Your 20-Card Deck")
+    st.caption(f"🛡️ Taunt only works {int(TAUNT_CHANCE * 100)}% of the time (re-rolled every turn), and Taunt cards cost +{TAUNT_PRICE_INCREASE} Mana.")
     if in_match:
         st.info("Changes you make here save to your deck for your next match.")
     deck = st.session_state.selected_deck
@@ -1250,10 +1270,13 @@ def render_lobby():
                 st.rerun()
 
 
-def format_minion_keywords(m):
+def format_minion_keywords(m, show_taunt_state=False):
     kw = []
     if m.taunt:
-        kw.append("🛡️ TAUNT")
+        if show_taunt_state:
+            kw.append("🛡️ TAUNT (ACTIVE)" if m.taunt_active else "💤 TAUNT (inactive)")
+        else:
+            kw.append("🛡️ TAUNT")
     if m.rush:
         kw.append("⚡ RUSH")
     if m.battlecry:
@@ -1317,7 +1340,7 @@ def render_arena_body(room_code, p_num, opp_num, room, me, opp):
             with cols[idx]:
                 with st.container(border=True):
                     st.markdown(f"**{m.name}**")
-                    kw_str = format_minion_keywords(m)
+                    kw_str = format_minion_keywords(m, show_taunt_state=True)
                     if kw_str:
                         st.caption(kw_str)
                     if m.deathrattle:
