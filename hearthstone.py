@@ -323,10 +323,16 @@ class Player:
         self.mana = 1
         self.max_mana = 1
         self.bonus_mana_used = False
-        self.deck = [CardInstance(cid) for cid in deck_ids]
-        random.shuffle(self.deck)
+        self.deck_ids = list(deck_ids)
+        self.deck = []
+        self.refill_deck()
         self.hand = []
         self.board = []
+
+    def refill_deck(self):
+        """Infinite bag: rebuild a fresh, shuffled copy of the full deck."""
+        self.deck = [CardInstance(cid) for cid in self.deck_ids]
+        random.shuffle(self.deck)
 
 
 def generate_random_deck():
@@ -383,12 +389,12 @@ def draw_cards(room, player_num, count):
         if len(player.hand) >= MAX_HAND_SIZE:
             room["logs"].append(f"{player.name}'s hand is full (max {MAX_HAND_SIZE} cards)!")
             break
-        if player.deck:
-            drawn = player.deck.pop()
-            player.hand.append(drawn)
-            room["logs"].append(f"{player.name} drew {drawn.name}.")
-        else:
-            room["logs"].append(f"{player.name}'s deck is empty!")
+        if not player.deck:
+            player.refill_deck()
+            room["logs"].append(f"🔄 {player.name}'s deck ran out and was reshuffled!")
+        drawn = player.deck.pop()
+        player.hand.append(drawn)
+        room["logs"].append(f"{player.name} drew {drawn.name}.")
 
 
 def apply_max_hp_and_heal(player, max_hp_gain, heal_amount, logs, source_name):
