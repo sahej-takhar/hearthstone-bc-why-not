@@ -1180,7 +1180,9 @@ def render_arena_body(room_code, p_num, opp_num, room, me, opp):
             st.warning("⚖️ Match ended in a Draw!")
         elif room["winner"] == me.name:
             st.success(f"🏆 VICTORY! {me.name} conquered NEXUS RUIN!")
-            st.balloons()
+            if st.session_state.get("balloons_room") != room_code:
+                st.session_state.balloons_room = room_code
+                st.balloons()
         else:
             st.error(f"💀 DEFEAT! {opp.name} won the match.")
         if st.button("Return to Lobby", type="primary"):
@@ -1339,21 +1341,15 @@ def render_arena_body(room_code, p_num, opp_num, room, me, opp):
                             st.rerun()
 
 
-def render_arena():
-    room_code = st.session_state.room_code
-    p_num = st.session_state.player_num
-    opp_num = 2 if p_num == 1 else 1
-
+def arena_view(room_code, p_num):
+    """Draws the whole match screen. Re-reads the live room on EVERY call so that
+    multiplayer auto-refresh sees the opponent joining, turn changes, etc."""
     room = rooms.get(room_code)
     if not room:
-        st.warning("Room closed.")
+        st.rerun()
         return
 
-    # Separate deck screen replaces the arena while open
-    if st.session_state.show_in_game_deck_builder:
-        render_deck_screen()
-        return
-
+    opp_num = 2 if p_num == 1 else 1
     me = room["players"][p_num]
     opp = room["players"][opp_num]
     is_my_turn = room["turn"] == p_num if opp else False
@@ -1373,7 +1369,8 @@ def render_arena():
         st.session_state.show_in_game_deck_builder = True
         st.rerun()
     if top_c.button("Leave Match", use_container_width=True):
-        if room["vs_bot"] and room_code in rooms:
+        # Remove the room for bot matches, or if the host leaves before anyone joined
+        if room_code in rooms and (room["vs_bot"] or (p_num == 1 and opp is None)):
             del rooms[room_code]
         st.session_state.room_code = None
         st.session_state.player_num = None
@@ -1381,14 +1378,7 @@ def render_arena():
         st.session_state.show_in_game_deck_builder = False
         st.rerun()
 
-    if room.get("vs_bot"):
-        render_arena_body(room_code, p_num, opp_num, room, me, opp)
-    else:
-        @st.fragment(run_every=2)
-        def live_body():
-            render_arena_body(room_code, p_num, opp_num, room, me, opp)
-
-        live_body()
+    render_arena_body(room_code, p_num, opp_num, room, me, opp)
 
     if opp is not None and not room["winner"]:
         st.write("")
@@ -1411,6 +1401,31 @@ def render_arena():
             ):
                 st.session_state.show_in_game_deck_builder = True
                 st.rerun()
+
+
+def render_arena():
+    room_code = st.session_state.room_code
+    p_num = st.session_state.player_num
+
+    room = rooms.get(room_code)
+    if not room:
+        st.warning("Room closed.")
+        return
+
+    # Separate deck screen replaces the arena while open
+    if st.session_state.show_in_game_deck_builder:
+        render_deck_screen()
+        return
+
+    if room.get("vs_bot"):
+        arena_view(room_code, p_num)
+    else:
+        # The ENTIRE arena lives in the fragment so both players see live updates
+        @st.fragment(run_every=2)
+        def live_arena():
+            arena_view(room_code, p_num)
+
+        live_arena()
 
 
 # --- ENTRY ROUTING ---
