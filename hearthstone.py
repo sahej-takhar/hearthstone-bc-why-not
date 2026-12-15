@@ -871,20 +871,27 @@ def take_bot_turn(room):
             execute_attack(room, 2, minion.uid, "hero", None)
 
 
+def switch_turn(room, to_num):
+    """Give the turn to a player: bump turn counter, refresh mana, ready minions, draw."""
+    room["turn"] = to_num
+    if to_num == 1:
+        room["turn_count"] += 1
+    start_turn(room, to_num)
+
+
 def end_turn(room, player_num):
     if room["winner"]:
         return
     defender_num = 2 if player_num == 1 else 1
     defender = room["players"][defender_num]
 
-    room["turn"] = defender_num
-    if defender_num == 1:
-        room["turn_count"] += 1
+    switch_turn(room, defender_num)
 
-    start_turn(room, defender_num)
-
+    # Bot plays its whole turn immediately, then the turn goes BACK to the human.
     if defender.is_bot and not room["winner"]:
         take_bot_turn(room)
+        if not room["winner"]:
+            switch_turn(room, 1)
 
 
 def init_room(room_code, p1_name, p1_deck, vs_bot=False, difficulty="Normal"):
@@ -939,6 +946,92 @@ if "lobby_view" not in st.session_state:
     st.session_state.lobby_view = "lobby"
 if "show_in_game_deck_builder" not in st.session_state:
     st.session_state.show_in_game_deck_builder = False
+if "saved_decks" not in st.session_state:
+    st.session_state.saved_decks = {}
+
+
+def deck_to_code(deck):
+    return ",".join(deck)
+
+
+def code_to_deck(code):
+    """Turns a pasted deck code into a list of card ids. Returns (deck, error)."""
+    ids = [x.strip() for x in code.replace("\n", ",").split(",") if x.strip()]
+    if not ids:
+        return None, "That deck code is empty."
+    valid = {c["id"] for c in COLLECTIBLE_CARDS}
+    bad = sorted({i for i in ids if i not in valid})
+    if bad:
+        return None, f"Unknown card id(s): {', '.join(bad)}"
+    if len(ids) > DECK_SIZE:
+        return None, f"A deck can have at most {DECK_SIZE} cards (code has {len(ids)})."
+    too_many = sorted({i for i in ids if ids.count(i) > MAX_COPIES})
+    if too_many:
+        return None, f"Max {MAX_COPIES} copies per card. Too many of: {', '.join(too_many)}"
+    return ids, None
+
+
+def render_saved_decks(in_match=False):
+    saved = st.session_state.saved_decks
+    deck = st.session_state.selected_deck
+
+    with st.expander(f"💾 Saved Decks ({len(saved)})", expanded=False):
+        # --- Save current deck ---
+        c_name, c_save = st.columns([3, 1])
+        name = c_name.text_input(
+            "Deck name",
+            key=f"save_name_{in_match}",
+            placeholder="Name your deck (e.g. Control Deck)",
+            label_visibility="collapsed",
+        )
+        if c_save.button(
+            "💾 Save Deck",
+            key=f"save_btn_{in_match}",
+            use_container_width=True,
+            disabled=not deck,
+        ):
+            clean = name.strip()
+            if not clean:
+                st.warning("Give your deck a name first.")
+            else:
+                existed = clean in saved
+                saved[clean] = list(deck)
+                st.toast(f"{'Updated' if existed else 'Saved'} deck '{clean}' ({len(deck)}/{DECK_SIZE}).", icon="💾")
+
+        # --- Saved decks list ---
+        if not saved:
+            st.caption("No saved decks yet. Build a deck, name it, and press Save.")
+        for deck_name, deck_ids in list(saved.items()):
+            col_txt, col_load, col_del = st.columns([4, 1, 1])
+            status = "✅" if len(deck_ids) == DECK_SIZE else "⚠️"
+            col_txt.write(f"{status} **{deck_name}** — {len(deck_ids)}/{DECK_SIZE} cards")
+            if col_load.button("Load", key=f"load_{deck_name}_{in_match}", use_container_width=True):
+                st.session_state.selected_deck = list(deck_ids)
+                st.toast(f"Loaded '{deck_name}'.", icon="📂")
+                st.rerun()
+            if col_del.button("Delete", key=f"del_{deck_name}_{in_match}", use_container_width=True):
+                del saved[deck_name]
+                st.rerun()
+
+        # --- Deck code: copy to keep a deck after closing the page ---
+        st.divider()
+        st.caption("**Deck code** — copy it to keep a deck forever (saved decks reset if you refresh the page).")
+        if deck:
+            st.code(deck_to_code(deck), language=None)
+        code_in = st.text_input(
+            "Paste a deck code",
+            key=f"code_in_{in_match}",
+            placeholder="Paste a deck code here",
+            label_visibility="collapsed",
+        )
+        if st.button("📥 Load From Code", key=f"code_btn_{in_match}"):
+            new_deck, err = code_to_deck(code_in)
+            if err:
+                st.error(err)
+            else:
+                st.session_state.selected_deck = new_deck
+                st.toast(f"Loaded deck from code ({len(new_deck)}/{DECK_SIZE}).", icon="📥")
+                st.rerun()
 
 
 def render_deck_builder(in_match=False):
@@ -966,6 +1059,8 @@ def render_deck_builder(in_match=False):
     if st.button("🧹 Clear Deck", key=f"clr_dk_{in_match}"):
         st.session_state.selected_deck = []
         st.rerun()
+
+    render_saved_decks(in_match)
 
     if count < DECK_SIZE:
         st.warning(
